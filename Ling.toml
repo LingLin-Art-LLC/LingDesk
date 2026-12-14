@@ -1,0 +1,39 @@
+[spirit]
+name = "lingdesk"
+kind = "ui"
+version = "0.2.1"
+repository = "https://github.com/LingLin-Art-LLC/LingDesk"
+description = "LingDesk: remote desktop with post-quantum device keys (ML-DSA-87 + HTMT) and its own relay, for Windows, Linux, Raspberry Pi, macOS, Android, iOS and LingOS"
+entry = "main.ling"
+keywords = ["remote-desktop", "post-quantum", "ml-dsa", "lingos", "ling"]
+homepage = "https://ling-lang.org"
+license = "Apache-2.0 OR MIT"
+graphics = true
+portable = "."
+pack = true
+# What fu.ling-lang.org builds. kernel = LingOS x86-64 and rpi = LingOS on the Raspberry Pi 5, both bootable
+# images of this program alone: they have no desk_* builtins yet (README). pios = Raspberry Pi OS.
+# lingos, lingos-rpi = LingOS apps (lingos-rpi is local only; the registry has no builder for it); web = browser.
+# web, kernel and rpi show the window only: a browser or bare image has no desk_* builtins.
+# ios is last: a local `ling build .` needs an iOS SDK for it.
+targets = ["win", "lin", "mac", "macarm", "pios", "lingos", "lingos-rpi", "kernel", "rpi", "android", "web", "ios"]
+icon = "assets/icon.svg"
+# the desk_* builtins (../ling/crates/ling-desk)
+ling-features = ["desk"]
+includes = ["main.ling", "assets/fonts/*"]
+android-package = "org.linglang.lingdesk"
+android-label = "LingDesk"
+ling-features-android = ["desk"]
+ios-bundle-id = "org.linglang.lingdesk"
+ios-label = "LingDesk"
+ling-features-ios = ["desk"]
+
+[realm]
+language = "en"
+level = "铁"
+source = "ling"
+
+[root]
+core = { version = "2030.1", language = "en" }
+
+[depends]

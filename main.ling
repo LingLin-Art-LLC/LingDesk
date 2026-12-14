@@ -1,0 +1,934 @@
+# LingDesk: see and control another device, or let somebody into this one.
+# The same file runs on Windows, Linux, macOS and phones (`ling run main.ling`) and as the LingOS app.
+# Everything that matters is in the desk_* builtins (../ling/crates/ling-desk);
+# this is the window.
+
+bind C_BG = 1184791.0         # 18,20,23
+bind C_PANEL = 1908008.0      # 29,29,40
+bind C_FIELD = 1184274.0      # 18,18,18
+bind C_LINE = 3816012.0       # 58,58,76
+bind C_TEXT = 14212578.0
+bind C_STRONG = 16119285.0
+bind C_DIM = 9212056.0
+bind C_BLUE = 3910379.0
+bind C_GREEN = 4573296.0
+bind C_RED = 15551031.0
+bind C_GREY = 4473948.0
+bind BAR = 36.0
+bind C_CARD = 2500150.0      # 38,38,54: the phone's cards
+
+fn choose(c, a, b) {
+    if c { return a }
+    return b
+}
+
+# Everything is laid out in units of k pixels: 1 in a normal window, up to 2 on a big screen.
+fn k_() { return st_get("k", 1.0) }
+fn txt(x, y, s, c, t) { px_text(st_get("font", 0.0), x * k_(), y * k_(), s * k_(), c, t) }
+fn txt_w(s, t) { return font_width(st_get("font", 0.0), s * k_(), t) / k_() }
+fn rrect(x, y, w, h, r, c, a) { px_rrect(x * k_(), y * k_(), w * k_(), h * k_(), r * k_(), c, a) }
+fn rect(x, y, w, h, c) { px_rect(x * k_(), y * k_(), w * k_(), h * k_(), c) }
+fn disc(x, y, r, c) { px_disc(x * k_(), y * k_(), r * k_(), c) }
+
+
+fn over(x, y, w, h) {
+    bind mx = st_get("mx", 0.0)
+    bind my = st_get("my", 0.0)
+    return mx >= x && my >= y && mx < x + w && my < y + h
+}
+
+fn clicked(x, y, w, h) { return st_get("click", false) && over(x, y, w, h) }
+
+fn button(x, y, w, h, label, col) {
+    rrect(x, y, w, h, 7.0, col, 1.0)
+    if over(x, y, w, h) { rrect(x, y, w, h, 7.0, C_STRONG, 0.12) }
+    txt(x + (w - txt_w(15.0, label)) / 2.0, y + (h - 18.0) / 2.0, 15.0, C_STRONG, label)
+    return clicked(x, y, w, h)
+}
+
+# A phone has no screen to offer (it views and controls) and no keyboard but the one it shows.
+fn phone() {
+    bind os = st_get("os", "")
+    return os == "android" || os == "ios"
+}
+
+# A short message under this device's panel.
+fn toast(t) {
+    st_set("toast", t)
+    st_set("toast_left", 150.0)
+    return 0.0
+}
+
+fn to_clip(text, what) {
+    bind ok = clipboard_set(text)
+    if ok == false {
+        toast("No clipboard tool here (Linux: install wl-clipboard or xclip)")
+        return 0.0
+    }
+    toast(what + " copied")
+    return 0.0
+}
+
+# The clipboard into a field, whether or not the field has the cursor.
+fn paste(key) {
+    bind t = clipboard_get()
+    if t == "" {
+        toast("The clipboard has no text")
+        return 0.0
+    }
+    st_set(key, t)
+    if st_get("focus", "") == key { text_set(t) }
+    return 0.0
+}
+
+# An on/off switch with its label; true when clicked.
+fn toggle(x, y, w, label, on) {
+    rrect(x, y, 40.0, 22.0, 11.0, choose(on, C_GREEN, C_GREY), 1.0)
+    disc(x + choose(on, 29.0, 11.0), y + 11.0, 8.0, C_STRONG)
+    txt(x + 52.0, y + 2.0, 15.0, C_STRONG, label)
+    return clicked(x, y - 4.0, w, 30.0)
+}
+
+# ---- text fields: the runtime edits one buffer, the focused field's ----
+fn focus(key) {
+    st_set("focus", key)
+    text_set(st_get(key, ""))
+    return 0.0
+}
+
+fn field(key, x, y, w, hint, secret) {
+    if clicked(x, y, w, 34.0) {
+        focus(key)
+        keyboard_show(1.0)
+    }
+    bind on = st_get("focus", "") == key
+    if on { st_set(key, text_poll()) }
+    bind t = st_get(key, "")
+    if secret { bind t = str_repeat("*", str_len(t)) }
+    rrect(x, y, w, 34.0, 6.0, choose(on, C_BLUE, C_LINE), 1.0)
+    rrect(x + 1.0, y + 1.0, w - 2.0, 32.0, 5.0, C_FIELD, 1.0)
+    px_clip((x + 6.0) * k_(), y * k_(), (w - 12.0) * k_(), 34.0 * k_())
+    if t == "" && !on { txt(x + 10.0, y + 8.0, 15.0, C_DIM, hint) }
+    bind tw = txt_w(15.0, t)
+    bind tx = min(x + 10.0, x + w - 14.0 - tw)
+    txt(tx, y + 8.0, 15.0, C_STRONG, t)
+    if on { rect(tx + tw + 1.0, y + 8.0, 2.0, 18.0, C_BLUE) }
+    px_unclip()
+    return 0.0
+}
+
+fn say(t) {
+    st_set("note", t)
+    return 0.0
+}
+
+# ---- the first page: this device's login key ----
+fn page_key(w, h, state) {
+    bind bw = min(460.0, w - 16.0)
+    bind x = (w - bw) / 2.0
+    bind y = max(8.0, h / 2.0 - 150.0)
+    bind fresh = state < 0.5
+    rrect(x, y, bw, 290.0, 12.0, C_PANEL, 1.0)
+    txt(x + 30.0, y + 26.0, 26.0, C_STRONG, "LingDesk")
+    if fresh {
+        txt(x + 30.0, y + 70.0, 14.0, C_TEXT, "Make this device's login key (ML-DSA-87 + HTMT).")
+        txt(x + 30.0, y + 92.0, 13.0, C_DIM, "A passphrase locks the key file. Without one, anybody")
+        txt(x + 30.0, y + 110.0, 13.0, C_DIM, "who can use your account here can use the key.")
+    } else {
+        txt(x + 30.0, y + 80.0, 14.0, C_TEXT, "Passphrase of this device's login key:")
+    }
+    field("pass", x + 30.0, y + 142.0, bw - 60.0, choose(fresh, "Passphrase (optional)", "Passphrase"), true)
+    if button(x + 30.0, y + 192.0, bw - 60.0, 38.0, choose(fresh, "Create key", "Unlock"), C_BLUE) || key_pressed("enter") {
+        say(desk_open(st_get("pass", ""), ""))
+        st_set("pass", "")
+        focus(choose(desk_key() > 2.5, "target", "pass"))
+    }
+    txt(x + 30.0, y + 248.0, 14.0, C_RED, st_get("note", ""))
+    return 0.0
+}
+
+# Ask the router to forward the port that must be reachable from outside, and let it go again.
+fn forward(want) {
+    bind have = st_get("mapped", 0.0)
+    # the router's lease runs two hours: ask again well before (frames, about an hour)
+    bind age = st_get("mapped_age", 0.0) + 1.0
+    st_set("mapped_age", age)
+    if want == have && age < 200000.0 { return 0.0 }
+    st_set("mapped_age", 0.0)
+    if want == have {
+        if want > 0.5 { net_upnp_map(want, "LingDesk") }
+        return 0.0
+    }
+    if have > 0.5 { net_upnp_unmap() }
+    if want > 0.5 { net_upnp_map(want, "LingDesk") }
+    st_set("mapped", want)
+    return 0.0
+}
+
+# How somebody elsewhere reaches this device: one line, and what to copy from it.
+fn outside_line(x, y, w, s) {
+    bind relay_here = list_get(s, 10.0) > 0.5
+    bind r = str(net_upnp_poll())
+    bind parts = str_split(r, "|")
+    bind how = list_get(parts, 0.0)
+    if how == "ok" {
+        bind ip = list_get(parts, 1.0)
+        bind addr = choose(relay_here, ip, list_get(s, 0.0) + "@" + ip)
+        txt(x, y + 5.0, 13.0, C_GREEN, choose(relay_here, "Relay: " + ip, "Reach me: ...@" + ip))
+        if button(x + w - 66.0, y, 66.0, 26.0, "Copy", C_GREY) { to_clip(addr, "Address") }
+        return 0.0
+    }
+    bind why = choose(how == "cgnat", "Your provider shares its address: use a relay", choose(how == "fail", "No UPnP: forward TCP " + str(st_get("mapped", 0.0)) + " or use a relay", "Asking the router..."))
+    if st_get("mapped", 0.0) < 0.5 { bind why = "Use a relay, or forward TCP 21987 here" }
+    txt(x, y + 5.0, 13.0, C_DIM, why)
+    return 0.0
+}
+
+fn panel_me(x, y, w, h, s) {
+    rrect(x, y, w, h, 12.0, C_PANEL, 1.0)
+    bind hosting = list_get(s, 2.0) > 0.5
+    bind outside = list_get(s, 9.0) > 0.5
+    bind relay_here = list_get(s, 10.0) > 0.5
+    txt(x + 24.0, y + 16.0, 14.0, C_DIM, "THIS DEVICE'S ID")
+    txt(x + 24.0, y + 36.0, 26.0, C_STRONG, list_get(s, 0.0))
+    if button(x + w - 90.0, y + 36.0, 66.0, 28.0, "Copy", C_GREY) { to_clip(list_get(s, 0.0), "ID") }
+
+    txt(x + 24.0, y + 74.0, 14.0, C_DIM, "ONE-TIME PASSWORD")
+    txt(x + 24.0, y + 94.0, 26.0, choose(hosting, C_STRONG, C_GREY), choose(hosting, list_get(s, 1.0), "- - - -"))
+    # (nested: && looks at both sides, which would draw the button anyway)
+    if hosting {
+        if button(x + w - 162.0, y + 96.0, 66.0, 28.0, "Copy", C_GREY) { to_clip(list_get(s, 1.0), "Password") }
+        if button(x + w - 90.0, y + 96.0, 66.0, 28.0, "New", C_GREY) { desk_newpass() }
+    }
+    if button(x + 24.0, y + 134.0, w - 48.0, 36.0, choose(hosting, "Stop sharing this device", "Let others connect"), choose(hosting, C_GREY, C_GREEN)) {
+        say(desk_host(choose(hosting, 0.0, 1.0)))
+    }
+    disc(x + 31.0, y + 187.0, 5.0, choose(hosting, C_GREEN, C_GREY))
+    bind ip = st_get("ip", "")
+    bind ready = choose(ip == "", "Ready for connections", "Ready at ID@" + ip)
+    txt(x + 44.0, y + 179.0, 13.0, C_DIM, choose(hosting, ready, "Nobody can connect"))
+    if hosting && ip != "" {
+        if button(x + w - 90.0, y + 174.0, 66.0, 26.0, "Copy", C_GREY) { to_clip(list_get(s, 0.0) + "@" + ip, "Address") }
+    }
+
+    # an engine from before this switch takes connections from anywhere: say so, offer no switch
+    if len(s) > 9.5 {
+        if toggle(x + 24.0, y + 204.0, w - 48.0, "Outside network", outside) {
+            desk_outside(choose(outside, 0.0, 1.0))
+            if outside { say(desk_relay_serve(0.0)) }
+        }
+        txt(x + 24.0, y + 232.0, 13.0, C_DIM, choose(outside, "Takes connections from anywhere", "Takes connections from this network only"))
+    } else {
+        txt(x + 24.0, y + 208.0, 13.0, C_RED, "This ling is older: it takes connections")
+        txt(x + 24.0, y + 226.0, 13.0, C_RED, "from anywhere. Update ling to limit that.")
+    }
+
+    # the relay: where devices on different networks meet
+    bind ry = y + 254.0
+    txt(x + 24.0, ry, 14.0, C_DIM, "RELAY SERVER")
+    field("relay", x + 24.0, ry + 20.0, w - 180.0, "address, or empty", false)
+    if button(x + w - 150.0, ry + 20.0, 66.0, 34.0, "Paste", C_GREY) { paste("relay") }
+    if button(x + w - 78.0, ry + 20.0, 54.0, 34.0, "Set", C_GREY) {
+        desk_relay(st_get("relay", ""))
+        toast("Relay saved")
+    }
+    bind want = 0.0
+    bind yy = ry + 62.0
+    if list_get(s, 3.0) != "" && hosting && outside {
+        bind up = list_get(s, 4.0) > 0.5
+        txt(x + 24.0, yy, 13.0, choose(up, C_GREEN, C_DIM), choose(up, "Reachable through the relay", "Contacting the relay..."))
+        bind yy = yy + 20.0
+    }
+    if outside {
+        bind os = st_get("os", "")
+        if os == "windows" || os == "linux" || os == "macos" {
+            if toggle(x + 24.0, yy, w - 48.0, "Run a relay on this device", relay_here) {
+                say(desk_relay_serve(choose(relay_here, 0.0, 1.0)))
+            }
+            bind yy = yy + 28.0
+            if hosting { bind want = 21987.0 }
+            if relay_here { bind want = 21988.0 }
+            if want > 0.5 {
+                outside_line(x + 24.0, yy, w - 48.0, s)
+                bind yy = yy + 30.0
+            }
+        }
+    }
+    forward(want)
+
+    bind yy = yy + 8.0
+    if yy < y + h - 50.0 { txt(x + 24.0, yy, 14.0, C_DIM, "MAY CONNECT WITHOUT A PASSWORD") }
+    bind yy = yy + 22.0
+    bind l = desk_devices()
+    bind i = 0.0
+    while i < len(l) && yy < y + h - 52.0 {
+        bind d = list_get(l, i)
+        txt(x + 24.0, yy + 5.0, 15.0, C_TEXT, list_get(d, 1.0))
+        txt(x + w - 112.0 - txt_w(13.0, list_get(d, 0.0)), yy + 6.0, 13.0, C_DIM, list_get(d, 0.0))
+        if button(x + w - 104.0, yy, 80.0, 26.0, "Remove", C_GREY) { desk_forget(list_get(d, 0.0)) }
+        bind yy = yy + 30.0
+        bind i = i + 1.0
+    }
+    if len(l) < 0.5 && yy < y + h - 44.0 { txt(x + 24.0, yy + 4.0, 14.0, C_GREY, "No devices yet") }
+    bind left = st_get("toast_left", 0.0)
+    if left > 0.0 {
+        st_set("toast_left", left - 1.0)
+        txt(x + 24.0, y + h - 24.0, 13.0, C_GREEN, st_get("toast", ""))
+    }
+    return 0.0
+}
+
+# ---- another device ----
+fn go() {
+    st_set("note", "")
+    st_set("peer", st_get("target", ""))
+    keyboard_show(0.0)
+    say(desk_connect(st_get("target", ""), st_get("dpass", "")))
+    st_set("dpass", "")
+    focus("target")
+    return 0.0
+}
+
+# One click on a machine: straight in when it trusts this device, else ask for the password only.
+fn pick(id, name) {
+    st_set("note", "")
+    st_set("peer", name)
+    bind l = desk_machines()
+    bind i = 0.0
+    while i < len(l) {
+        bind m = list_get(l, i)
+        if list_get(m, 0.0) == id {
+            if list_get(m, 3.0) > 0.5 {
+                say(desk_connect(id, ""))
+                return 0.0
+            }
+        }
+        bind i = i + 1.0
+    }
+    st_set("ask", id)
+    st_set("akey", "")
+    focus("akey")
+    return 0.0
+}
+
+fn ask_done() {
+    st_set("ask", "")
+    st_set("akey", "")
+    focus("target")
+    return 0.0
+}
+
+fn panel_ask(x, y, w) {
+    bind id = st_get("ask", "")
+    txt(x + 24.0, y + 20.0, 14.0, C_DIM, "CONNECT TO")
+    txt(x + 24.0, y + 42.0, 26.0, C_STRONG, st_get("peer", ""))
+    txt(x + 24.0, y + 78.0, 14.0, C_DIM, "ID " + id)
+    field("akey", x + 24.0, y + 112.0, w - 124.0, "Password shown on that device", true)
+    if button(x + w - 90.0, y + 112.0, 66.0, 34.0, "Paste", C_GREY) { paste("akey") }
+    txt(x + 24.0, y + 154.0, 13.0, C_DIM, "The password that device shows, or empty to be accepted there.")
+    if button(x + w - 244.0, y + 184.0, 100.0, 36.0, "Cancel", C_GREY) || key_pressed("escape") {
+        ask_done()
+        return 0.0
+    }
+    bind enter = key_pressed("enter") && st_get("focus", "") == "akey"
+    if button(x + w - 134.0, y + 184.0, 110.0, 36.0, "Connect", C_BLUE) || enter {
+        say(desk_connect(id, st_get("akey", "")))
+        ask_done()
+    }
+    return 0.0
+}
+
+# The machines connected to before, between y and bottom; the wheel scrolls.
+fn machines(x, y, w, bottom) {
+    txt(x + 24.0, y, 14.0, C_DIM, "MY MACHINES")
+    bind l = desk_machines()
+    if len(l) < 0.5 {
+        txt(x + 24.0, y + 26.0, 14.0, C_GREY, "Devices you connect to are kept here")
+        return 0.0
+    }
+    bind rows = max(1.0, floor((bottom - y - 22.0) / 34.0))
+    bind top = st_get("top", 0.0)
+    bind wheel = mouse_scroll()
+    if over(x, y, w, bottom - y) {
+        if wheel > 0.0 { bind top = top - 1.0 }
+        if wheel < 0.0 { bind top = top + 1.0 }
+    }
+    bind top = max(0.0, min(top, len(l) - rows))
+    st_set("top", top)
+    if len(l) > rows {
+        bind t = str(top + 1.0) + "-" + str(top + rows) + " of " + str(len(l))
+        txt(x + w - 24.0 - txt_w(13.0, t), y, 13.0, C_DIM, t)
+    }
+    bind yy = y + 22.0
+    bind i = top
+    while i < len(l) && i < top + rows {
+        bind m = list_get(l, i)
+        bind id = list_get(m, 0.0)
+        rrect(x + 16.0, yy, w - 32.0, 30.0, 6.0, choose(over(x + 16.0, yy, w - 66.0, 30.0), C_LINE, C_FIELD), 1.0)
+        # green: sharing on this network now
+        disc(x + 30.0, yy + 15.0, 4.0, choose(list_get(m, 4.0) > 0.5, C_GREEN, C_GREY))
+        txt(x + 44.0, yy + 6.0, 15.0, C_STRONG, list_get(m, 1.0))
+        txt(x + w - 60.0 - txt_w(13.0, id), yy + 7.0, 13.0, C_DIM, id)
+        if button(x + w - 46.0, yy + 3.0, 24.0, 24.0, "x", C_GREY) {
+            desk_drop(id)
+        } else if clicked(x + 16.0, yy, w - 66.0, 30.0) { pick(id, list_get(m, 1.0)) }
+        bind yy = yy + 34.0
+        bind i = i + 1.0
+    }
+    return 0.0
+}
+
+fn panel_other(x, y, w, h, s) {
+    rrect(x, y, w, h, 12.0, C_PANEL, 1.0)
+    if st_get("ask", "") != "" { return panel_ask(x, y, w) }
+    txt(x + 24.0, y + 20.0, 14.0, C_DIM, "CONTROL ANOTHER DEVICE")
+    field("target", x + 24.0, y + 44.0, w - 124.0, "ID, or ID@address", false)
+    if button(x + w - 90.0, y + 44.0, 66.0, 34.0, "Paste", C_GREY) { paste("target") }
+    field("dpass", x + 24.0, y + 86.0, w - 240.0, "Password (empty: ask there)", true)
+    if button(x + w - 208.0, y + 86.0, 66.0, 34.0, "Paste", C_GREY) { paste("dpass") }
+    if key_pressed("tab") { focus(choose(st_get("focus", "") == "target", "dpass", "target")) }
+    bind busy = list_get(s, 6.0) > 0.5
+    if button(x + w - 134.0, y + 86.0, 110.0, 34.0, choose(busy, "Cancel", "Connect"), choose(busy, C_GREY, C_BLUE)) {
+        if busy { desk_hangup() } else { go() }
+    } else if key_pressed("enter") && !busy && st_get("focus", "") != "relay" { go() }
+    bind note = list_get(s, 5.0)
+    if note == "" { bind note = st_get("note", "") }
+    txt(x + 24.0, y + 132.0, 14.0, choose(busy, C_TEXT, C_RED), note)
+
+    # (a phone's keyboard can take most of the height: the lists wait until it is gone)
+    if h < 340.0 { return 0.0 }
+    # at the bottom: who is sharing on this network; above it, the list of machines
+    bind ny = y + h - 126.0
+    machines(x, y + 164.0, w, ny - 10.0)
+    txt(x + 24.0, ny, 14.0, C_DIM, "ON THIS NETWORK")
+    bind yy = ny + 22.0
+    bind l = desk_nearby()
+    bind i = 0.0
+    while i < len(l) && i < 3.0 {
+        bind d = list_get(l, i)
+        if over(x + 16.0, yy, w - 32.0, 28.0) { rrect(x + 16.0, yy, w - 32.0, 28.0, 6.0, C_LINE, 1.0) }
+        txt(x + 24.0, yy + 5.0, 15.0, C_TEXT, list_get(d, 1.0))
+        txt(x + w - 24.0 - txt_w(14.0, list_get(d, 0.0)), yy + 6.0, 14.0, C_DIM, list_get(d, 0.0))
+        if clicked(x + 16.0, yy, w - 32.0, 28.0) { pick(list_get(d, 0.0), list_get(d, 1.0)) }
+        bind yy = yy + 30.0
+        bind i = i + 1.0
+    }
+    if len(l) < 0.5 { txt(x + 24.0, yy + 4.0, 14.0, C_GREY, "None sharing right now") }
+    return 0.0
+}
+
+# ---- somebody is asking, or connected ----
+fn guest_bar(g, w, h) {
+    bind ask = list_get(g, 0.0) == "ask"
+    bind id = list_get(g, 1.0)
+    bind y = h - 92.0
+    rrect(20.0, y, w - 40.0, 72.0, 12.0, choose(ask, C_BLUE, C_GREEN), 1.0)
+    rrect(22.0, y + 2.0, w - 44.0, 68.0, 10.0, C_PANEL, 1.0)
+    bind what = choose(list_get(g, 3.0) > 1.5, "is controlling this device", "is viewing this device")
+    txt(40.0, y + 14.0, 16.0, C_STRONG, list_get(g, 2.0) + " " + choose(ask, "asks to connect", what))
+    txt(40.0, y + 40.0, 13.0, C_DIM, "ID " + id)
+    bind x = w - 40.0
+    if ask {
+        bind rem = st_get("remember", false)
+        if button(x - 90.0, y + 18.0, 90.0, 36.0, "Decline", C_RED) { desk_answer(id, 0.0, 0.0) }
+        if button(x - 200.0, y + 18.0, 100.0, 36.0, "View only", C_GREY) { desk_answer(id, 1.0, choose(rem, 1.0, 0.0)) }
+        if button(x - 310.0, y + 18.0, 100.0, 36.0, "Control", C_GREEN) { desk_answer(id, 2.0, choose(rem, 1.0, 0.0)) }
+        rrect(x - 420.0, y + 28.0, 16.0, 16.0, 4.0, choose(rem, C_BLUE, C_GREY), 1.0)
+        txt(x - 398.0, y + 27.0, 14.0, C_TEXT, "Always allow")
+        if clicked(x - 424.0, y + 20.0, 108.0, 32.0) { st_set("remember", !rem) }
+        return 0.0
+    }
+    st_set("remember", false)
+    if button(x - 110.0, y + 18.0, 110.0, 36.0, "Disconnect", C_RED) { desk_kick() }
+    if list_get(g, 4.0) < 0.5 {
+        if button(x - 240.0, y + 18.0, 120.0, 36.0, "Always allow", C_GREY) { desk_trust(id) }
+    }
+    return 0.0
+}
+
+# ---- icons: drawn in a 24-unit box around (cx, cy) ----
+fn stroke(x0, y0, x1, y1, c) {
+    bind n = max(1.0, floor(max(abs(x1 - x0), abs(y1 - y0))))
+    bind i = 0.0
+    while i <= n {
+        disc(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, 1.1, c)
+        bind i = i + 1.0
+    }
+    return 0.0
+}
+
+fn outline(x, y, w, h, c) {
+    stroke(x, y, x + w, y, c)
+    stroke(x, y + h, x + w, y + h, c)
+    stroke(x, y, x, y + h, c)
+    stroke(x + w, y, x + w, y + h, c)
+    return 0.0
+}
+
+fn icon(name, cx, cy, c) {
+    if name == "screen" {
+        outline(cx - 10.0, cy - 8.0, 20.0, 13.0, c)
+        stroke(cx, cy + 5.0, cx, cy + 9.0, c)
+        stroke(cx - 5.0, cy + 9.0, cx + 5.0, cy + 9.0, c)
+    } else if name == "stack" {
+        outline(cx - 10.0, cy - 9.0, 20.0, 7.0, c)
+        outline(cx - 10.0, cy + 2.0, 20.0, 7.0, c)
+        disc(cx - 6.0, cy - 5.5, 1.5, c)
+        disc(cx - 6.0, cy + 5.5, 1.5, c)
+    } else if name == "wifi" {
+        disc(cx, cy + 7.0, 2.5, c)
+        stroke(cx - 5.0, cy + 2.0, cx, cy - 1.0, c)
+        stroke(cx, cy - 1.0, cx + 5.0, cy + 2.0, c)
+        stroke(cx - 10.0, cy - 3.0, cx, cy - 8.0, c)
+        stroke(cx, cy - 8.0, cx + 10.0, cy - 3.0, c)
+    } else if name == "device" {
+        outline(cx - 6.0, cy - 10.0, 12.0, 20.0, c)
+        stroke(cx - 1.0, cy + 7.0, cx + 1.0, cy + 7.0, c)
+    } else if name == "copy" {
+        outline(cx - 8.0, cy - 8.0, 11.0, 13.0, c)
+        outline(cx - 3.0, cy - 4.0, 11.0, 13.0, c)
+    } else if name == "paste" {
+        outline(cx - 8.0, cy - 7.0, 16.0, 17.0, c)
+        rect(cx - 4.0, cy - 10.0, 8.0, 5.0, c)
+        stroke(cx - 4.0, cy + 1.0, cx + 4.0, cy + 1.0, c)
+        stroke(cx - 4.0, cy + 5.0, cx + 2.0, cy + 5.0, c)
+    } else if name == "go" {
+        stroke(cx - 9.0, cy, cx + 8.0, cy, c)
+        stroke(cx + 1.0, cy - 7.0, cx + 8.0, cy, c)
+        stroke(cx + 1.0, cy + 7.0, cx + 8.0, cy, c)
+    } else if name == "close" {
+        stroke(cx - 7.0, cy - 7.0, cx + 7.0, cy + 7.0, c)
+        stroke(cx - 7.0, cy + 7.0, cx + 7.0, cy - 7.0, c)
+    } else if name == "trash" {
+        stroke(cx - 8.0, cy - 6.0, cx + 8.0, cy - 6.0, c)
+        stroke(cx - 3.0, cy - 9.0, cx + 3.0, cy - 9.0, c)
+        stroke(cx - 6.0, cy - 6.0, cx - 5.0, cy + 9.0, c)
+        stroke(cx + 6.0, cy - 6.0, cx + 5.0, cy + 9.0, c)
+        stroke(cx - 5.0, cy + 9.0, cx + 5.0, cy + 9.0, c)
+    } else if name == "keyboard" {
+        outline(cx - 11.0, cy - 7.0, 22.0, 14.0, c)
+        disc(cx - 6.0, cy - 2.5, 1.3, c)
+        disc(cx, cy - 2.5, 1.3, c)
+        disc(cx + 6.0, cy - 2.5, 1.3, c)
+        stroke(cx - 5.0, cy + 3.0, cx + 5.0, cy + 3.0, c)
+    } else if name == "mouse" {
+        outline(cx - 7.0, cy - 10.0, 14.0, 19.0, c)
+        stroke(cx, cy - 10.0, cx, cy - 2.0, c)
+        rect(cx + 1.0, cy - 9.0, 6.0, 7.0, c)
+    } else if name == "up" {
+        stroke(cx - 8.0, cy + 4.0, cx, cy - 5.0, c)
+        stroke(cx, cy - 5.0, cx + 8.0, cy + 4.0, c)
+    } else if name == "down" {
+        stroke(cx - 8.0, cy - 4.0, cx, cy + 5.0, c)
+        stroke(cx, cy + 5.0, cx + 8.0, cy - 4.0, c)
+    } else if name == "zoom" {
+        px_ring((cx - 2.0) * k_(), (cy - 2.0) * k_(), 7.0 * k_(), c)
+        px_ring((cx - 2.0) * k_(), (cy - 2.0) * k_(), 6.0 * k_(), c)
+        stroke(cx + 3.0, cy + 3.0, cx + 9.0, cy + 9.0, c)
+        stroke(cx - 5.0, cy - 2.0, cx + 1.0, cy - 2.0, c)
+        stroke(cx - 2.0, cy - 5.0, cx - 2.0, cy + 1.0, c)
+    } else if name == "move" {
+        stroke(cx - 9.0, cy, cx + 9.0, cy, c)
+        stroke(cx, cy - 9.0, cx, cy + 9.0, c)
+        stroke(cx - 3.0, cy - 6.0, cx, cy - 9.0, c)
+        stroke(cx + 3.0, cy - 6.0, cx, cy - 9.0, c)
+        stroke(cx - 3.0, cy + 6.0, cx, cy + 9.0, c)
+        stroke(cx + 3.0, cy + 6.0, cx, cy + 9.0, c)
+        stroke(cx - 6.0, cy - 3.0, cx - 9.0, cy, c)
+        stroke(cx - 6.0, cy + 3.0, cx - 9.0, cy, c)
+        stroke(cx + 6.0, cy - 3.0, cx + 9.0, cy, c)
+        stroke(cx + 6.0, cy + 3.0, cx + 9.0, cy, c)
+    }
+    return 0.0
+}
+
+# ---- the phone: one column, four tabs along the bottom ----
+fn tapped(x, y, w, h) { return st_get("tap", false) && over(x, y, w, h) }
+
+# A button with an icon, and a label when there is one.
+fn icon_button(x, y, w, h, name, label, col) {
+    rrect(x, y, w, h, 12.0, col, 1.0)
+    if over(x, y, w, h) && mouse_down() { rrect(x, y, w, h, 12.0, C_STRONG, 0.14) }
+    if label == "" {
+        icon(name, x + w / 2.0, y + h / 2.0, C_STRONG)
+    } else {
+        bind left = x + (w - txt_w(17.0, label) - 32.0) / 2.0
+        icon(name, left + 12.0, y + h / 2.0, C_STRONG)
+        txt(left + 32.0, y + (h - 20.0) / 2.0, 17.0, C_STRONG, label)
+    }
+    return clicked(x, y, w, h)
+}
+
+# A round badge with an icon, for cards.
+fn badge(cx, cy, name, col) {
+    disc(cx, cy, 20.0, col)
+    icon(name, cx, cy, C_STRONG)
+    return 0.0
+}
+
+fn tab_to(name) {
+    st_set("tab", name)
+    st_set("scroll", 0.0)
+    st_set("note", "")
+    keyboard_show(0.0)
+    return 0.0
+}
+
+fn tab_bar(w, h) {
+    bind names = ["connect", "machines", "nearby", "me"]
+    bind labels = ["Connect", "Machines", "Nearby", "This device"]
+    bind icons = ["screen", "stack", "wifi", "device"]
+    bind y = h - 68.0
+    rect(0.0, y, w, 68.0, C_CARD)
+    bind each = w / 4.0
+    bind i = 0.0
+    while i < 4.0 {
+        bind name = list_get(names, i)
+        bind on = st_get("tab", "connect") == name
+        bind cx = each * i + each / 2.0
+        if on { rrect(cx - 30.0, y + 7.0, 60.0, 32.0, 16.0, C_BLUE, 1.0) }
+        icon(list_get(icons, i), cx, y + 23.0, choose(on, C_STRONG, C_DIM))
+        txt(cx - txt_w(12.0, list_get(labels, i)) / 2.0, y + 45.0, 12.0, choose(on, C_STRONG, C_DIM), list_get(labels, i))
+        if clicked(each * i, y, each, 68.0) { tab_to(name) }
+        bind i = i + 1.0
+    }
+    return 0.0
+}
+
+# One device as a card: tap to connect; `drop` adds a bin to take it off the list.
+fn device_card(x, y, w, id, name, live, drop) {
+    rrect(x, y, w, 64.0, 14.0, C_CARD, 1.0)
+    badge(x + 34.0, y + 32.0, "screen", choose(live, C_GREEN, C_GREY))
+    txt(x + 66.0, y + 11.0, 17.0, C_STRONG, name)
+    txt(x + 66.0, y + 37.0, 13.0, C_DIM, id + choose(live, "  -  on this network", ""))
+    if drop {
+        icon("trash", x + w - 30.0, y + 32.0, C_DIM)
+        if tapped(x + w - 56.0, y, 56.0, 64.0) {
+            desk_drop(id)
+            return 0.0
+        }
+    } else {
+        icon("go", x + w - 30.0, y + 32.0, C_DIM)
+    }
+    if tapped(x, y, choose(drop, w - 56.0, w), 64.0) { pick(id, name) }
+    return 0.0
+}
+
+# Cards that scroll under a dragging finger, between y and bottom.
+fn device_list(y, w, bottom, near) {
+    bind l = choose(near, desk_nearby(), desk_machines())
+    bind x0 = st_get("x0", 16.0)
+    if len(l) < 0.5 {
+        badge(x0 - 16.0 + w / 2.0, y + 50.0, choose(near, "wifi", "stack"), C_GREY)
+        bind a = choose(near, "Nobody is sharing on this network", "No machines yet")
+        bind b = choose(near, "Or connect with ID@address", "Devices you connect to are kept here")
+        txt(x0 - 16.0 + (w - txt_w(15.0, a)) / 2.0, y + 86.0, 15.0, C_TEXT, a)
+        txt(x0 - 16.0 + (w - txt_w(13.0, b)) / 2.0, y + 112.0, 13.0, C_DIM, b)
+        return 0.0
+    }
+    bind most = max(0.0, len(l) * 72.0 - (bottom - y))
+    bind off = st_get("scroll", 0.0)
+    if mouse_down() && st_get("press_y", 0.0) > y && st_get("press_y", 0.0) < bottom {
+        bind off = st_get("scroll_from", 0.0) + st_get("press_y", 0.0) - st_get("my", 0.0)
+    }
+    bind off = max(0.0, min(off, most))
+    st_set("scroll", off)
+    px_clip((x0 - 16.0) * k_(), y * k_(), w * k_(), (bottom - y) * k_())
+    bind i = 0.0
+    while i < len(l) {
+        bind m = list_get(l, i)
+        bind yy = y + i * 72.0 - off
+        if yy > y - 40.0 && yy < bottom - 30.0 {
+            bind live = near
+            if !near { bind live = list_get(m, 4.0) > 0.5 }
+            device_card(x0, yy, w - 32.0, list_get(m, 0.0), list_get(m, 1.0), live, !near)
+        }
+        bind i = i + 1.0
+    }
+    px_unclip()
+    return 0.0
+}
+
+fn phone_connect(y, w, s) {
+    bind x = st_get("x0", 16.0)
+    bind cw = w - 32.0
+    txt(x, y, 13.0, C_DIM, "ID, OR ID@ADDRESS")
+    field("target", x, y + 22.0, cw - 52.0, "1234 5678 9012", false)
+    if icon_button(x + cw - 44.0, y + 17.0, 44.0, 44.0, "paste", "", C_GREY) { paste("target") }
+    txt(x, y + 76.0, 13.0, C_DIM, "PASSWORD")
+    field("dpass", x, y + 98.0, cw - 52.0, "empty: ask there", true)
+    if icon_button(x + cw - 44.0, y + 93.0, 44.0, 44.0, "paste", "", C_GREY) { paste("dpass") }
+    bind busy = list_get(s, 6.0) > 0.5
+    if icon_button(x, y + 156.0, cw, 52.0, choose(busy, "close", "go"), choose(busy, "Cancel", "Connect"), choose(busy, C_GREY, C_BLUE)) {
+        if busy { desk_hangup() } else { go() }
+    } else if key_pressed("enter") && !busy { go() }
+    bind note = list_get(s, 5.0)
+    if note == "" { bind note = st_get("note", "") }
+    txt(x, y + 220.0, 14.0, choose(busy, C_TEXT, C_RED), note)
+    return 0.0
+}
+
+fn phone_me(y, w, s) {
+    bind x = st_get("x0", 16.0)
+    bind cw = w - 32.0
+    rrect(x, y, cw, 80.0, 14.0, C_CARD, 1.0)
+    badge(x + 34.0, y + 40.0, "device", C_BLUE)
+    txt(x + 66.0, y + 16.0, 13.0, C_DIM, "THIS DEVICE'S ID")
+    txt(x + 66.0, y + 40.0, 22.0, C_STRONG, list_get(s, 0.0))
+    if icon_button(x + cw - 56.0, y + 18.0, 44.0, 44.0, "copy", "", C_GREY) { to_clip(list_get(s, 0.0), "ID") }
+    txt(x, y + 100.0, 13.0, C_DIM, "RELAY SERVER (for other networks)")
+    field("relay", x, y + 122.0, cw - 52.0, "address, or empty", false)
+    if icon_button(x + cw - 44.0, y + 117.0, 44.0, 44.0, "paste", "", C_GREY) { paste("relay") }
+    if icon_button(x, y + 172.0, cw, 46.0, "go", "Save relay", C_GREY) {
+        desk_relay(st_get("relay", ""))
+        keyboard_show(0.0)
+        toast("Relay saved")
+    }
+    txt(x, y + 236.0, 14.0, C_DIM, "A phone views and controls other devices.")
+    txt(x, y + 258.0, 14.0, C_DIM, "It does not share its own screen.")
+    return 0.0
+}
+
+fn phone_ask(y, w) {
+    bind x = st_get("x0", 16.0)
+    bind cw = w - 32.0
+    bind id = st_get("ask", "")
+    badge(x - 16.0 + w / 2.0, y + 24.0, "screen", C_BLUE)
+    bind name = st_get("peer", "")
+    txt(x - 16.0 + (w - txt_w(22.0, name)) / 2.0, y + 54.0, 22.0, C_STRONG, name)
+    txt(x - 16.0 + (w - txt_w(13.0, id)) / 2.0, y + 86.0, 13.0, C_DIM, id)
+    field("akey", x, y + 116.0, cw - 52.0, "password shown there", true)
+    if icon_button(x + cw - 44.0, y + 111.0, 44.0, 44.0, "paste", "", C_GREY) { paste("akey") }
+    txt(x, y + 164.0, 13.0, C_DIM, "Leave it empty to be accepted at that device.")
+    if icon_button(x, y + 194.0, cw / 2.0 - 6.0, 50.0, "close", "Cancel", C_GREY) {
+        keyboard_show(0.0)
+        ask_done()
+        return 0.0
+    }
+    if icon_button(x + cw / 2.0 + 6.0, y + 194.0, cw / 2.0 - 6.0, 50.0, "go", "Connect", C_BLUE) || key_pressed("enter") {
+        keyboard_show(0.0)
+        say(desk_connect(id, st_get("akey", "")))
+        ask_done()
+        st_set("tab", "connect")
+    }
+    return 0.0
+}
+
+fn phone_home(w, h, s) {
+    # below an iPhone's notch
+    bind top = choose(st_get("os", "") == "ios" && h > w, 48.0, 14.0)
+    # the keyboard takes the tab bar's room
+    bind tabs = h > 460.0 || w > h
+    bind bottom = h - choose(tabs, 68.0, 0.0)
+    # sideways the column stays a column, in the middle
+    bind cw = min(w, 520.0)
+    st_set("x0", (w - cw) / 2.0 + 16.0)
+    bind y = top
+    # sideways there is no room for the name
+    if h >= w {
+        badge(36.0, top + 20.0, "screen", C_BLUE)
+        txt(66.0, top + 8.0, 22.0, C_STRONG, "LingDesk")
+        bind y = top + 56.0
+    }
+    bind tab = st_get("tab", "connect")
+    if st_get("ask", "") != "" {
+        phone_ask(y, cw)
+    } else if tab == "machines" {
+        device_list(y, cw, bottom - 8.0, false)
+    } else if tab == "nearby" {
+        device_list(y, cw, bottom - 8.0, true)
+    } else if tab == "me" {
+        phone_me(y, cw, s)
+    } else {
+        phone_connect(y, cw, s)
+    }
+    bind left = st_get("toast_left", 0.0)
+    if left > 0.0 {
+        st_set("toast_left", left - 1.0)
+        rrect(16.0, bottom - 42.0, w - 32.0, 34.0, 10.0, C_LINE, 1.0)
+        txt(28.0, bottom - 34.0, 14.0, C_STRONG, st_get("toast", ""))
+    }
+    if tabs { tab_bar(w, h) }
+    return 0.0
+}
+
+# One tool of the remote screen's bar; lit while it is on.
+fn tool(i, each, y, name, label, on, col) {
+    bind x = each * i
+    if on { rrect(x + 3.0, y + 4.0, each - 6.0, 56.0, 10.0, C_BLUE, 1.0) }
+    icon(name, x + each / 2.0, y + 23.0, col)
+    txt(x + (each - txt_w(11.0, label)) / 2.0, y + 42.0, 11.0, C_TEXT, label)
+    return clicked(x, y, each, 64.0)
+}
+
+fn phone_remote(w, h, s) {
+    text_clear()
+    key_pressed("escape")
+    bind control = list_get(s, 8.0) > 1.5
+    bind area = h - 64.0
+    bind z = st_get("zoom", 1.0)
+    bind pan = st_get("pan", false)
+    bind mx = st_get("mx", 0.0)
+    bind my = st_get("my", 0.0)
+    bind down = mouse_down()
+    bind ox = st_get("ox", 0.0)
+    bind oy = st_get("oy", 0.0)
+    if pan && down && st_get("press_y", 0.0) < area {
+        bind ox = st_get("ox_from", 0.0) + st_get("press_x", 0.0) - mx
+        bind oy = st_get("oy_from", 0.0) + st_get("press_y", 0.0) - my
+    }
+    bind ox = max(0.0, min(ox, w * (z - 1.0)))
+    bind oy = max(0.0, min(oy, area * (z - 1.0)))
+    st_set("ox", ox)
+    st_set("oy", oy)
+    if desk_draw((0.0 - ox) * k_(), (0.0 - oy) * k_(), w * z * k_(), area * z * k_()) < 0.5 {
+        txt(w / 2.0 - 90.0, area / 2.0, 16.0, C_DIM, "Waiting for the picture...")
+    }
+    rect(0.0, area, w, 64.0, C_CARD)
+    bind n = choose(control, 7.0, 3.0)
+    bind each = w / n
+    bind wheel = 0.0
+    if tool(0.0, each, area, "close", "Leave", false, C_RED) {
+        keyboard_show(0.0)
+        st_set("kb", false)
+        st_set("zoom", 1.0)
+        st_set("pan", false)
+        st_set("right", false)
+        desk_hangup()
+        return 0.0
+    }
+    if tool(1.0, each, area, "zoom", str(z) + "x", z > 1.0, C_STRONG) {
+        bind z = choose(z > 2.5, 1.0, z + 1.0)
+        st_set("zoom", z)
+        st_set("ox", w * (z - 1.0) / 2.0)
+        st_set("oy", area * (z - 1.0) / 2.0)
+        if z < 1.5 { st_set("pan", false) }
+    }
+    if tool(2.0, each, area, "move", "Move view", pan, C_STRONG) { st_set("pan", !pan) }
+    if control {
+        if tool(3.0, each, area, "keyboard", "Keys", st_get("kb", false), C_STRONG) {
+            bind up = !st_get("kb", false)
+            st_set("kb", up)
+            keyboard_show(choose(up, 1.0, 0.0))
+        }
+        if tool(4.0, each, area, "mouse", "Right", st_get("right", false), C_STRONG) { st_set("right", !st_get("right", false)) }
+        if tool(5.0, each, area, "up", "Scroll", false, C_STRONG) { bind wheel = 1.0 }
+        if tool(6.0, each, area, "down", "Scroll", false, C_STRONG) { bind wheel = -1.0 }
+    }
+
+    # the finger on the picture is the other device's pointer; on the bar or moving the view, it is not
+    bind b = 0.0
+    if down { bind b = 1.0 }
+    if down && (mouse_down_right() || st_get("right", false)) { bind b = 2.0 }
+    bind lx = st_get("lx", w / 2.0)
+    bind ly = st_get("ly", area / 2.0)
+    if wheel != 0.0 {
+        desk_input(lx * k_(), ly * k_(), 0.0, wheel, 1.0)
+    } else if my < area && !pan {
+        if down {
+            st_set("lx", mx)
+            st_set("ly", my)
+        }
+        desk_input(mx * k_(), my * k_(), b, 0.0, 1.0)
+    } else if st_get("held", false) {
+        desk_input(lx * k_(), ly * k_(), 0.0, 0.0, 1.0)
+    } else {
+        desk_input(-10000.0, -10000.0, 0.0, 0.0, 1.0)
+    }
+    st_set("held", down && my < area && !pan)
+    return 0.0
+}
+
+# ---- the remote screen ----
+fn page_remote(w, h, s) {
+    text_clear()
+    # Esc belongs to the other device
+    key_pressed("escape")
+    bind control = list_get(s, 8.0) > 1.5
+    if desk_draw(0.0, 0.0, w * k_(), (h - BAR) * k_()) < 0.5 { txt(w / 2.0 - 90.0, h / 2.0, 16.0, C_DIM, "Waiting for the picture...") }
+    # at the bottom: LingOS slides its own title bar over the top edge
+    rect(0.0, h - BAR, w, BAR, C_PANEL)
+    txt(14.0, h - BAR + 9.0, 15.0, C_TEXT, choose(control, "Controlling ", "Viewing ") + st_get("peer", ""))
+    if button(w - 116.0, h - BAR + 4.0, 110.0, BAR - 8.0, "Disconnect", C_RED) {
+        keyboard_show(0.0)
+        desk_hangup()
+        return 0.0
+    }
+    bind b = 0.0
+    if mouse_down() { bind b = b + 1.0 }
+    if mouse_down_right() { bind b = b + 2.0 }
+    if mouse_down_middle() { bind b = b + 4.0 }
+    desk_input(st_get("mx", 0.0) * k_(), st_get("my", 0.0) * k_(), b, mouse_scroll(), 1.0)
+    return 0.0
+}
+
+bind start = do {
+    st_set("os", str(tm_sys_os()))
+    # a phone is designed upright; the canvas turns with it
+    if phone() { open_window(400.0, 800.0, "LingDesk", 1.0) } else { open_window(920.0, 600.0, "LingDesk", 1.0) }
+    st_set("font", font_load("assets/fonts/DaemonSans.ttf", 400.0))
+    st_set("ip", str(net_local_ip()))
+    focus("pass")
+    # a key without a passphrase opens by itself
+    if desk_key() == 1.0 {
+        say(desk_open("", ""))
+    }
+    if desk_key() > 2.5 { focus("target") }
+    bind was = false
+    bind remote = false
+    bind relay_shown = false
+    while window_is_open() {
+        st_set("k", choose(phone(), 1.0, max(1.0, min(2.0, min(get_width() / 920.0, get_height() / 600.0)))))
+        bind w = get_width() / k_()
+        bind h = get_height() / k_()
+        bind down = mouse_down()
+        st_set("mx", mouse_x() / k_())
+        st_set("my", mouse_y() / k_())
+        st_set("click", down && !was)
+        # a tap: the finger lifts about where it landed (anything else is a drag)
+        if down && !was {
+            st_set("press_x", st_get("mx", 0.0))
+            st_set("press_y", st_get("my", 0.0))
+            st_set("scroll_from", st_get("scroll", 0.0))
+            st_set("ox_from", st_get("ox", 0.0))
+            st_set("oy_from", st_get("oy", 0.0))
+        }
+        st_set("tap", was && !down && abs(st_get("mx", 0.0) - st_get("press_x", 0.0)) < 12.0 && abs(st_get("my", 0.0) - st_get("press_y", 0.0)) < 12.0)
+        bind was = down
+        rect(0.0, 0.0, w, h, C_BG)
+        bind key = desk_key()
+        if key < 2.5 {
+            page_key(w, h, key)
+        } else {
+            bind s = desk_state()
+            if !relay_shown {
+                st_set("relay", list_get(s, 3.0))
+                bind relay_shown = true
+            }
+            if list_get(s, 7.0) > 0.5 {
+                bind remote = true
+                if phone() { phone_remote(w, h, s) } else { page_remote(w, h, s) }
+            } else {
+                if remote {
+                    # back from a session: let go of the keyboard
+                    desk_input(0.0, 0.0, 0.0, 0.0, 0.0)
+                    bind remote = false
+                    focus("target")
+                }
+                if phone() {
+                    phone_home(w, h, s)
+                } else {
+                    bind g = desk_guest()
+                    bind ph = h - 40.0
+                    if len(g) > 0.5 { bind ph = h - 132.0 }
+                    panel_me(20.0, 20.0, 370.0, ph, s)
+                    panel_other(406.0, 20.0, w - 426.0, ph, s)
+                    if len(g) > 0.5 { guest_bar(g, w, h) }
+                }
+            }
+        }
+        present()
+    }
+    # leave no hole in the router behind
+    forward(0.0)
+}
